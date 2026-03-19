@@ -15,7 +15,7 @@ import importlib.util
 @pytest.fixture
 def claude_sessions_module():
     """Import claude-sessions as a module (no file extension)."""
-    file_path = Path.home() / ".dotfiles" / "bin" / "claude-sessions"
+    file_path = Path(__file__).resolve().parent.parent / "claude-sessions"
     loader = importlib.machinery.SourceFileLoader("claude_sessions", str(file_path))
     spec = importlib.util.spec_from_loader("claude_sessions", loader)
     mod = importlib.util.module_from_spec(spec)

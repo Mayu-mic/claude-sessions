@@ -65,12 +65,11 @@ claude-sessions resume --project data-portal
 出力は TSV（`日付 \t セッションID \t プロジェクト名 \t 最初のプロンプト`）なので、他のツールと組み合わせられる。
 
 ```bash
-# fzf を手動でパイプ
-claude-sessions list | fzf | awk -F'\t' '{print $2}' | xargs claude -r
-
 # 特定プロジェクトのセッション数を集計
 claude-sessions list --limit 999 | awk -F'\t' '{print $3}' | sort | uniq -c | sort -rn
 ```
+
+> **Note**: `claude -r` はカレントディレクトリのプロジェクトに紐づくセッションしか開けない。別プロジェクトのセッションを再開するには `resume` サブコマンドを使うこと（自動で `cd` してから `claude -r` を実行する）。
 
 ## データソース
 
