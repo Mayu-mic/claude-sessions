@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Search and list Claude Code sessions beyond the 50-session /resume limit."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+CLAUDE_DIR = Path.home() / ".claude"
+
+
+def load_meta_sessions(claude_dir: Path) -> list[dict]:
+    """Load sessions from session-meta JSON files."""
+    meta_dir = claude_dir / "usage-data" / "session-meta"
+    sessions = []
+    if not meta_dir.exists():
+        return sessions
+    for f in meta_dir.glob("*.json"):
+        try:
+            data = json.loads(f.read_text())
+            sessions.append({
+                "session_id": data["session_id"],
+                "project_path": data.get("project_path", ""),
+                "start_time": data.get("start_time", ""),
+                "first_prompt": data.get("first_prompt", ""),
+            })
+        except (json.JSONDecodeError, KeyError):
+            continue
+    return sessions
+
+
+def _parse_jsonl_session(jsonl_path: Path) -> dict | None:
+    """Parse a jsonl file to extract session info. Reads only until first user message."""
+    session_id = jsonl_path.stem
+    timestamp = ""
+    cwd = ""
+    first_prompt = ""
+
+    try:
+        with open(jsonl_path) as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                rtype = record.get("type", "")
+
+                if not timestamp and record.get("timestamp"):
+                    timestamp = record["timestamp"]
+                if not cwd and record.get("cwd"):
+                    cwd = record["cwd"]
+
+                if rtype == "user":
+                    msg = record.get("message", {})
+                    content = msg.get("content", "") if isinstance(msg, dict) else ""
+                    if isinstance(content, list):
+                        for c in content:
+                            if isinstance(c, dict) and c.get("type") == "text":
+                                first_prompt = c.get("text", "")
+                                break
+                    elif isinstance(content, str):
+                        first_prompt = content
+                    break  # Stop after first user message
+    except (OSError, UnicodeDecodeError):
+        return None
+
+    if not timestamp and not first_prompt:
+        return None
+
+    return {
+        "session_id": session_id,
+        "project_path": cwd,
+        "start_time": timestamp,
+        "first_prompt": first_prompt,
+    }
+
+
+def load_jsonl_sessions(claude_dir: Path) -> list[dict]:
+    """Load sessions from jsonl files (fallback for sessions without meta)."""
+    projects_dir = claude_dir / "projects"
+    sessions = []
+    if not projects_dir.exists():
+        return sessions
+    for jsonl in projects_dir.glob("*/*.jsonl"):
+        result = _parse_jsonl_session(jsonl)
+        if result:
+            sessions.append(result)
+    return sessions
+
+
+def load_all_sessions(claude_dir: Path) -> list[dict]:
+    """Load all sessions, meta first, jsonl as fallback. Sorted by time descending."""
+    meta_sessions = load_meta_sessions(claude_dir)
+    meta_ids = {s["session_id"] for s in meta_sessions}
+
+    jsonl_sessions = load_jsonl_sessions(claude_dir)
+    jsonl_only = [s for s in jsonl_sessions if s["session_id"] not in meta_ids]
+
+    all_sessions = meta_sessions + jsonl_only
+    all_sessions.sort(key=lambda s: s.get("start_time", ""), reverse=True)
+    return all_sessions
+
+
+def filter_sessions(
+    sessions: list[dict],
+    project: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Filter sessions by project, date, and limit."""
+    result = sessions
+    if project:
+        result = [s for s in result if project.lower() in s.get("project_path", "").lower()]
+    if after:
+        result = [s for s in result if s.get("start_time", "")[:10] >= after]
+    if limit:
+        result = result[:limit]
+    return result
+
+
+def search_sessions(sessions: list[dict], keyword: str) -> list[dict]:
+    """Search sessions by keyword in first_prompt (case insensitive)."""
+    kw = keyword.lower()
+    return [s for s in sessions if kw in s.get("first_prompt", "").lower()]
+
+
+def format_session(session: dict) -> str:
+    """Format a session as a TSV line."""
+    date = session.get("start_time", "")[:10]
+    sid = session.get("session_id", "")[:8]
+    project = session.get("project_path", "").rstrip("/").rsplit("/", 1)[-1] if session.get("project_path") else ""
+    raw_prompt = session.get("first_prompt", "")
+    # Extract command-args content if present, otherwise strip all XML tags
+    args_match = re.search(r"<command-args>(.*?)</command-args>", raw_prompt, re.DOTALL)
+    if args_match:
+        prompt = args_match.group(1).strip()
+    else:
+        prompt = re.sub(r"<[^>]+>", "", raw_prompt).strip()
+    prompt = re.sub(r"\s+", " ", prompt).replace("\t", " ")
+    if len(prompt) > 80:
+        prompt = prompt[:80] + "..."
+    return f"{date}\t{sid}\t{project}\t{prompt}"
+
+
+def resume_interactive(sessions: list[dict]) -> None:
+    """Launch fzf to pick a session, then resume it with claude -r."""
+    if not sessions:
+        print("No sessions found.", file=sys.stderr)
+        sys.exit(1)
+
+    fzf_path = shutil.which("fzf")
+    if not fzf_path:
+        print("fzf is not installed. Install it with: brew install fzf", file=sys.stderr)
+        sys.exit(1)
+
+    lines = [format_session(s) for s in sessions]
+    input_text = "\n".join(lines)
+
+    try:
+        result = subprocess.run(
+            [fzf_path, "--header=Select session to resume (TAB to preview)"],
+            input=input_text,
+            capture_output=True,
+            text=True,
+        )
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+    if result.returncode != 0:
+        sys.exit(0)  # User cancelled
+
+    selected = result.stdout.strip()
+    if not selected:
+        sys.exit(0)
+
+    session_id_short = selected.split("\t")[1]
+
+    # Find full session ID and project path
+    full_id = None
+    project_path = None
+    for s in sessions:
+        if s["session_id"].startswith(session_id_short):
+            full_id = s["session_id"]
+            project_path = s.get("project_path", "")
+            break
+
+    if not full_id:
+        print(f"Session not found: {session_id_short}", file=sys.stderr)
+        sys.exit(1)
+
+    # cd to the session's project directory before resuming
+    if project_path and os.path.isdir(project_path):
+        os.chdir(project_path)
+        print(f"cd {project_path}", file=sys.stderr)
+    elif project_path:
+        print(f"Warning: {project_path} does not exist, resuming from current directory", file=sys.stderr)
+
+    os.execvp("claude", ["claude", "-r", full_id])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Search Claude Code sessions")
+    subparsers = parser.add_subparsers(dest="command")
+
+    # Common filter args
+    def add_filter_args(p):
+        p.add_argument("--project", help="Filter by project name (partial match)")
+        p.add_argument("--after", help="Show sessions after date (YYYY-MM-DD)")
+        p.add_argument("--limit", type=int, default=100, help="Max results (default: 100)")
+
+    # list
+    list_parser = subparsers.add_parser("list", help="List sessions")
+    add_filter_args(list_parser)
+
+    # search
+    search_parser = subparsers.add_parser("search", help="Search sessions by keyword")
+    search_parser.add_argument("keyword", help="Search keyword (case insensitive)")
+    add_filter_args(search_parser)
+
+    # resume
+    resume_parser = subparsers.add_parser("resume", help="Interactive session picker via fzf → claude -r")
+    resume_parser.add_argument("keyword", nargs="?", help="Optional pre-filter keyword")
+    add_filter_args(resume_parser)
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        sys.exit(1)
+
+    sessions = load_all_sessions(CLAUDE_DIR)
+
+    if args.command == "search":
+        sessions = search_sessions(sessions, args.keyword)
+    elif args.command == "resume" and args.keyword:
+        sessions = search_sessions(sessions, args.keyword)
+
+    sessions = filter_sessions(
+        sessions,
+        project=getattr(args, "project", None),
+        after=getattr(args, "after", None),
+        limit=getattr(args, "limit", None),
+    )
+
+    if args.command == "resume":
+        resume_interactive(sessions)
+    else:
+        for s in sessions:
+            print(format_session(s))
+
+
+if __name__ == "__main__":
+    main()
