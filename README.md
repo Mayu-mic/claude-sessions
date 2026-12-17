@@ -1,94 +1,89 @@
 # claude-sessions
 
-Claude Code の `/resume` が表示する 50 件を超えて、全セッションを検索・再開できる CLI ツール。
+[![test](https://github.com/slpwalks/claude-sessions/actions/workflows/test.yml/badge.svg)](https://github.com/slpwalks/claude-sessions/actions/workflows/test.yml)
 
-## 背景
+A small CLI that lists, searches, and resumes **all** of your local Claude Code sessions, not just the most recent 50.
 
-Claude Code の `/resume`（`claude --resume`）はセッション一覧を最新 50 件までしか表示しない（ハードコード値）。セッション自体はディスク上にすべて残っているため、本ツールで直接読み取って 50 件制限を迂回する。
+[日本語版 README](README.ja.md)
 
-## インストール
+## Why
+
+When this tool was written, Claude Code's `/resume` picker (`claude --resume`) showed only the latest 50 sessions. Older sessions were still on disk, but there was no way to find or reopen them from the picker.
+
+`claude-sessions` reads Claude Code's local session files directly, so every session on disk can be listed, filtered, and resumed.
+
+## Requirements
+
+- Python 3.10 or later (standard library only, no packages to install)
+- [fzf](https://github.com/junegunn/fzf), only for the `resume` subcommand
+- Claude Code (`claude` on your `PATH`), only for `resume`
+
+## Install
+
+It is a single executable script.
 
 ```bash
-# スクリプトを PATH の通った場所にコピー
 cp claude-sessions ~/.local/bin/
 chmod +x ~/.local/bin/claude-sessions
-
-# resume サブコマンドには fzf が必要
-brew install fzf  # macOS
 ```
 
-**要件**: Python 3.9+（標準ライブラリのみ、外部パッケージ不要）
+## Usage
 
-## 使い方
-
-### セッション一覧
+### List sessions
 
 ```bash
-# 最新 100 件を表示
-claude-sessions list
-
-# プロジェクトで絞り込み（部分一致）
-claude-sessions list --project data-portal
-
-# 日付で絞り込み
-claude-sessions list --after 2026-03-01
-
-# 表示件数を変更
-claude-sessions list --limit 200
+claude-sessions list                      # latest 100 sessions
+claude-sessions list --project my-app     # filter by project (substring match on the path)
+claude-sessions list --after 2026-03-01   # sessions started on or after a date
+claude-sessions list --limit 200          # change the number of results
 ```
 
-### キーワード検索
+### Search by keyword
+
+Matches against the first prompt of each session, case-insensitively.
 
 ```bash
-# セッションの最初のプロンプトで検索（大文字小文字無視）
-claude-sessions search "Lambda"
-claude-sessions search "設計"
+claude-sessions search "lambda"
 ```
 
-### セッション再開（fzf 連携）
+### Resume with fzf
 
 ```bash
-# fzf でインタラクティブに選んで即 resume
-claude-sessions resume
-
-# キーワードで事前に絞り込み
-claude-sessions resume "worktree"
-
-# プロジェクト絞り込み + fzf
-claude-sessions resume --project data-portal
+claude-sessions resume                    # pick any session in fzf
+claude-sessions resume "worktree"         # pre-filter by keyword, then pick
+claude-sessions resume --project my-app   # pre-filter by project, then pick
 ```
 
-`resume` はセッション元のディレクトリに自動で `cd` してから `claude -r` を実行する。
+`claude -r <id>` can only open sessions that belong to the current directory's project. `resume` handles this for you: it changes into the session's original directory and then runs `claude -r` with the full session ID.
 
-### パイプライン
+### Use in pipelines
 
-出力は TSV（`日付 \t セッションID \t プロジェクト名 \t 最初のプロンプト`）なので、他のツールと組み合わせられる。
+Output is tab-separated: `date`, `short session ID`, `project name`, `first prompt` (truncated to 80 characters).
 
 ```bash
-# 特定プロジェクトのセッション数を集計
-claude-sessions list --limit 999 | awk -F'\t' '{print $3}' | sort | uniq -c | sort -rn
+# Count sessions per project
+claude-sessions list --limit 9999 | awk -F'\t' '{print $3}' | sort | uniq -c | sort -rn
 ```
 
-> **Note**: `claude -r` はカレントディレクトリのプロジェクトに紐づくセッションしか開けない。別プロジェクトのセッションを再開するには `resume` サブコマンドを使うこと（自動で `cd` してから `claude -r` を実行する）。
+## How it works
 
-## データソース
+- **Two data sources, one list.** Session metadata in `~/.claude/usage-data/session-meta/*.json` is used first. Sessions without metadata (for example, ones created by older versions) are recovered from the transcript files in `~/.claude/projects/*/*.jsonl`. Results are merged by session ID and sorted newest first.
+- **Reads as little as possible.** For transcript files, parsing stops at the first user message, so large transcripts do not slow it down.
+- **Read-only.** It never writes to `~/.claude`. Corrupt or unreadable files are skipped.
+- **Readable prompts.** Slash-command wrappers are unwrapped to their arguments, other XML-like tags are stripped, and whitespace is collapsed so each session fits on one line.
+- **Hands off to Claude Code.** `resume` replaces its own process with `claude -r` (`os.execvp`), so the resumed session runs exactly as if you had started it yourself.
 
-2 つのソースからセッション情報を収集する。
+Claude Code's on-disk layout is not a public API and may change between versions. If sessions stop showing up, the paths above are the first place to check.
 
-| ソース | パス | 内容 |
-|--------|------|------|
-| session-meta | `~/.claude/usage-data/session-meta/*.json` | セッション ID、プロジェクト、開始時刻、最初のプロンプト |
-| セッションログ（フォールバック） | `~/.claude/projects/*/*.jsonl` | meta がないセッションの情報を jsonl から直接抽出 |
-
-session-meta が存在するセッションはそちらを優先し、meta がないセッション（古いバージョンで作られたもの等）は jsonl をパースして補完する。jsonl は最初のユーザーメッセージまでしか読まないため、ファイルサイズに関わらず高速。
-
-## テスト
+## Development
 
 ```bash
-pip install pytest
-pytest tests/
+python -m pip install pytest
+python -m pytest tests/
 ```
 
-## ライセンス
+The tests build a temporary `~/.claude`-like directory, so they do not touch your real sessions. CI runs them on Python 3.10 to 3.13.
 
-MIT
+## License
+
+[MIT](LICENSE)
