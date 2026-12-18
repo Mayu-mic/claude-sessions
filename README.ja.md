@@ -30,7 +30,7 @@ brew install fzf  # macOS
 claude-sessions list
 
 # プロジェクトで絞り込み（部分一致）
-claude-sessions list --project data-portal
+claude-sessions list --project my-app
 
 # 日付で絞り込み
 claude-sessions list --after 2026-03-01
@@ -57,7 +57,7 @@ claude-sessions resume
 claude-sessions resume "worktree"
 
 # プロジェクト絞り込み + fzf
-claude-sessions resume --project data-portal
+claude-sessions resume --project my-app
 ```
 
 `resume` はセッション元のディレクトリに自動で `cd` してから `claude -r` を実行する。

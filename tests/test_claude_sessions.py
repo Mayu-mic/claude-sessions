@@ -43,7 +43,7 @@ def sample_meta(tmp_claude_dir):
     sessions = [
         {
             "session_id": "aaaaaaaa-1111-2222-3333-444444444444",
-            "project_path": "/Users/ryo/work/data-portal",
+            "project_path": "/Users/ryo/work/my-app",
             "start_time": "2026-03-19T01:00:00.000Z",
             "first_prompt": "/dp Lambda タイムアウトの設計を相談したい",
         },
@@ -55,7 +55,7 @@ def sample_meta(tmp_claude_dir):
         },
         {
             "session_id": "cccccccc-1111-2222-3333-444444444444",
-            "project_path": "/Users/ryo/work/data-portal",
+            "project_path": "/Users/ryo/work/my-app",
             "start_time": "2026-03-10T05:00:00.000Z",
             "first_prompt": "BigQueryのパーティション設計について",
         },
@@ -125,7 +125,7 @@ class TestLoadMetaSessions:
     def test_meta_session_fields(self, claude_sessions_module, tmp_claude_dir, sample_meta):
         sessions = claude_sessions_module.load_meta_sessions(tmp_claude_dir)
         s = next(s for s in sessions if s["session_id"].startswith("aaaaaaaa"))
-        assert s["project_path"] == "/Users/ryo/work/data-portal"
+        assert s["project_path"] == "/Users/ryo/work/my-app"
         assert s["start_time"] == "2026-03-19T01:00:00.000Z"
         assert "Lambda" in s["first_prompt"]
 
@@ -175,9 +175,9 @@ class TestFilterProject:
 
     def test_filters_by_project_keyword(self, claude_sessions_module, tmp_claude_dir, sample_meta):
         sessions = claude_sessions_module.load_all_sessions(tmp_claude_dir)
-        filtered = claude_sessions_module.filter_sessions(sessions, project="data-portal")
+        filtered = claude_sessions_module.filter_sessions(sessions, project="my-app")
         assert len(filtered) == 2
-        assert all("data-portal" in s["project_path"] for s in filtered)
+        assert all("my-app" in s["project_path"] for s in filtered)
 
 
 class TestFilterAfter:
@@ -219,7 +219,7 @@ class TestFormatOutput:
     def test_tsv_format(self, claude_sessions_module):
         session = {
             "session_id": "aaaaaaaa-1111-2222-3333-444444444444",
-            "project_path": "/Users/ryo/work/data-portal",
+            "project_path": "/Users/ryo/work/my-app",
             "start_time": "2026-03-19T01:00:00.000Z",
             "first_prompt": "/dp Lambda タイムアウトの設計を相談したい",
         }
@@ -228,7 +228,7 @@ class TestFormatOutput:
         assert len(parts) == 4
         assert parts[0] == "2026-03-19"
         assert parts[1] == "aaaaaaaa"
-        assert parts[2] == "data-portal"
+        assert parts[2] == "my-app"
         assert "Lambda" in parts[3]
 
     def test_truncates_long_prompt(self, claude_sessions_module):
